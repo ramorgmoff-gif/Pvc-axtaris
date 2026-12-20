@@ -89,8 +89,9 @@ def main():
         send("Bot işləyir ✅ Uyğun elan çıxanda bura yazacam.")
     sent = 0
     for url in SEARCH_URLS:
-        try:
-            page = requests.get(url, headers=HEADERS, timeout=25).text
+        try:        links = set(re.findall(r'/baku/ads/[^"\s<>\\]+?-id-\d+', page))
+        if not links:
+            print("Səhifənin başı:", page[:300].replace("\n", " "))
         except Exception as e:
             print("Xəta:", url, e)
             continue
