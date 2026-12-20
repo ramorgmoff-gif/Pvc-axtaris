@@ -2,8 +2,15 @@ import re, json, time, os, html, requests
 
 BOT_TOKEN = os.environ["TG_TOKEN"]
 CHAT_ID = os.environ["TG_CHAT_ID"]
-MAX_PRICE = 90
-MAX_MESSAGES = 15
+
+# ====== BURANI DƏYİŞƏ BİLƏRSİNİZ ======
+MAX_PRICE = 90          # maksimum qiymət (AZN)
+TOL = 1                 # ölçüyə sm ilə tolerantlıq (0 yazsanız, dəqiq ölçü)
+# (hündürlük aralığı, en aralığı), sm ilə
+TARGETS = [((185, 187), (77, 77)), ((181, 183), (69, 70))]
+MAX_MESSAGES = 15       # bir işləmədə maksimum bildiriş
+# =======================================
+
 SEEN_FILE = "seen.json"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
@@ -18,9 +25,6 @@ for cat in ["dom-i-sad", "insaat-ve-temir-ucun-her-sey"]:
             u = f"https://lalafo.az/baku/{cat}/q-{q}"
             SEARCH_URLS.append(u + (f"?page={page}" if page > 1 else ""))
 
-# (hündürlük aralığı, en aralığı) sm ilə
-TARGETS = [((185, 187), (77, 77)), ((181, 183), (69, 70))]
-
 
 def norm(v):
     v = float(v.replace(",", "."))
@@ -34,7 +38,7 @@ def norm(v):
 def matches(a, b):
     for h, w in TARGETS:
         for x, y in ((a, b), (b, a)):
-            if h[0] <= x <= h[1] and w[0] <= y <= w[1]:
+            if h[0] - TOL <= x <= h[1] + TOL and w[0] - TOL <= y <= w[1] + TOL:
                 return True
     return False
 
@@ -89,17 +93,20 @@ def main():
         send("Bot işləyir ✅ Uyğun elan çıxanda bura yazacam.")
     sent = 0
     for url in SEARCH_URLS:
-        try:        links = set(re.findall(r'/baku/ads/[^"\s<>\\]+?-id-\d+', page))
-        if not links:
-            print("Səhifənin başı:", page[:300].replace("\n", " "))
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=25)
         except Exception as e:
             print("Xəta:", url, e)
             continue
-        links = set(re.findall(r'href="((?:https://lalafo\.az)?/baku/ads/[^"#?]+-id-\d+)"', page))
-        print(url, "->", len(links), "elan tapıldı")
-        for link in links:
-            if not link.startswith("http"):
-                link = "https://lalafo.az" + link
+        page = resp.text.replace("\\/", "/")
+        print("Status:", resp.status_code, "uzunluq:", len(page))
+        found = set(re.findall(r'/baku/ads/[^"\s<>\\]+?-id-\d+', page))
+        print(url, "->", len(found), "elan tapıldı")
+        if not found:
+            print("Səhifənin başı:", page[:300].replace("\n", " "))
+            continue
+        for path in found:
+            link = "https://lalafo.az" + path
             if link in seen or sent >= MAX_MESSAGES:
                 continue
             seen.add(link)
