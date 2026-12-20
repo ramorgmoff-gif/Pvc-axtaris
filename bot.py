@@ -1,37 +1,27 @@
-import re, json, time, os, html, requests
+import re, json, os, html, requests
 
 BOT_TOKEN = os.environ["TG_TOKEN"]
 CHAT_ID = os.environ["TG_CHAT_ID"]
 
 # ====== BURANI DƏYİŞƏ BİLƏRSİNİZ ======
-MAX_PRICE = 90          # maksimum qiymət (AZN)
-TOL = 1                 # ölçüyə sm ilə tolerantlıq (0 yazsanız, dəqiq ölçü)
-# (hündürlük aralığı, en aralığı), sm ilə
+CHANNELS = ["ikinci_hand"]      # kanal adları, @ olmadan
+MAX_PRICE = 90
+TOL = 2                          # ölçüyə sm ilə tolerantlıq
 TARGETS = [((185, 187), (77, 77)), ((181, 183), (69, 70))]
-MAX_MESSAGES = 15       # bir işləmədə maksimum bildiriş
+MAX_MESSAGES = 15
 # =======================================
 
 SEEN_FILE = "seen.json"
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
-                  "Chrome/120 Mobile Safari/537.36",
-    "Accept-Language": "az,en;q=0.8",
-}
-
-SEARCH_URLS = []
-for cat in ["dom-i-sad", "insaat-ve-temir-ucun-her-sey"]:
-    for q in ["plastik-qapi-islenmis", "plastik-qapi"]:
-        for page in (1, 2):
-            u = f"https://lalafo.az/baku/{cat}/q-{q}"
-            SEARCH_URLS.append(u + (f"?page={page}" if page > 1 else ""))
+HEADERS = {"User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"}
+NUM = r"(\d{1,4}(?:[.,]\d{1,2})?)"
 
 
 def norm(v):
     v = float(v.replace(",", "."))
     if v < 10:
-        v *= 100          # metr -> sm
+        v *= 100
     elif v > 400:
-        v /= 10           # mm -> sm
+        v /= 10
     return v
 
 
@@ -41,9 +31,6 @@ def matches(a, b):
             if h[0] - TOL <= x <= h[1] + TOL and w[0] - TOL <= y <= w[1] + TOL:
                 return True
     return False
-
-
-NUM = r"(\d{1,4}(?:[.,]\d{1,2})?)"
 
 
 def find_sizes(text):
@@ -62,28 +49,31 @@ def find_sizes(text):
     return out
 
 
-def page_info(page):
-    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.S)
-    title = html.unescape(title.group(1)).strip() if title else ""
-    desc = ""
-    for tag in re.findall(r'<meta[^>]+(?:name|property)="(?:og:)?description"[^>]*>', page):
-        c = re.search(r'content="([^"]*)"', tag)
-        if c:
-            desc += " " + html.unescape(c.group(1))
-    body = re.sub(r"<(script|style).*?</\1>", " ", page, flags=re.S)
-    body = re.sub(r"<[^>]+>", " ", body)
-    prices = [int(x) for x in re.findall(r"(\d{1,5})\s*AZN", body, re.I)[:2]]
-    price = min(prices) if prices else None
-    return title, desc, price
+def find_price(text):
+    m = re.findall(r"(\d{1,5})\s*(?:azn|man|manat|₼)", text.lower())
+    return min(int(x) for x in m[:2]) if m else None
 
 
 def send(msg):
-    r = requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-        data={"chat_id": CHAT_ID, "text": msg},
-        timeout=20,
-    )
+    r = requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+                      data={"chat_id": CHAT_ID, "text": msg}, timeout=20)
     print("Telegram:", r.status_code)
+
+
+def read_channel(name):
+    r = requests.get(f"https://t.me/s/{name}", headers=HEADERS, timeout=25)
+    print(name, "Status:", r.status_code, "uzunluq:", len(r.text))
+    posts = []
+    for chunk in r.text.split('data-post="')[1:]:
+        post_id = chunk.split('"', 1)[0]
+        m = re.search(r'class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', chunk, re.S)
+        if not m:
+            continue
+        text = re.sub(r"<br\s*/?>", " ", m.group(1))
+        text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+        posts.append((post_id, " ".join(text.split())))
+    print(name, "->", len(posts), "mesaj oxundu")
+    return posts
 
 
 def main():
@@ -92,48 +82,36 @@ def main():
     if first_run:
         send("Bot işləyir ✅ Uyğun elan çıxanda bura yazacam.")
     sent = 0
-    for url in SEARCH_URLS:
+    for ch in CHANNELS:
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=25)
+            posts = read_channel(ch)
         except Exception as e:
-            print("Xəta:", url, e)
+            print("Xəta:", ch, e)
             continue
-        page = resp.text.replace("\\/", "/")
-        print("Status:", resp.status_code, "uzunluq:", len(page))
-        found = set(re.findall(r'/baku/ads/[^"\s<>\\]+?-id-\d+', page))
-        print(url, "->", len(found), "elan tapıldı")
-        if not found:
-            print("Səhifənin başı:", page[:300].replace("\n", " "))
-            continue
-        for path in found:
-            link = "https://lalafo.az" + path
+        for post_id, text in posts:
+            link = f"https://t.me/{post_id}"
             if link in seen or sent >= MAX_MESSAGES:
                 continue
             seen.add(link)
-            try:
-                ad = requests.get(link, headers=HEADERS, timeout=25).text
-            except Exception:
+            low = text.lower()
+            if not (("qapı" in low or "qapi" in low) and
+                    any(k in low for k in ["plastik", "plastiq", "pvc", "pılastik"])):
                 continue
-            title, desc, price = page_info(ad)
-            info = (title + " " + desc).lower()
-            sizes = find_sizes(info)
-            print("  ", title[:60], "|", price, "|", sizes)
-            time.sleep(1.5)
-
+            price = find_price(text)
+            sizes = find_sizes(text)
+            print("  ", text[:60], "|", price, "|", sizes)
             if MAX_PRICE and price and price > MAX_PRICE:
                 continue
-            if "çərçivəsiz" in info or "carcivesiz" in info:
+            if "çərçivəsiz" in low or "carcivesiz" in low:
                 continue
-            has_frame = any(k in info for k in
-                            ["çərçivə", "cercive", "carcive", "karcv", "karobka", "blok"])
+            has_frame = any(k in low for k in ["çərçivə", "cercive", "carcive", "karcv", "karobka", "blok"])
             f = "çərçivə var" if has_frame else "çərçivə yazılmayıb"
             p = f"{price} AZN" if price else "qiymət məlum deyil"
-
             if any(matches(a, b) for a, b in sizes):
-                send(f"✅ Ölçü uyğundur\n{title[:90]}\n{p}, {f}\n{link}")
+                send(f"✅ Ölçü uyğundur\n{text[:200]}\n{p}, {f}\n{link}")
                 sent += 1
             elif not sizes and not first_run:
-                send(f"❓ Ölçü yazılmayıb\n{title[:90]}\n{p}, {f}\n{link}")
+                send(f"❓ Ölçü yazılmayıb\n{text[:200]}\n{p}, {f}\n{link}")
                 sent += 1
     json.dump(sorted(seen), open(SEEN_FILE, "w"))
 
